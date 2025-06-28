@@ -1,5 +1,7 @@
 # GRPC 延迟测试
 
+> **English Version**: [grpc-benchmark-ts-en](https://github.com/ChainBuff/grpc-benchmark-ts-en)
+
 ## 安装
 
 ### 前提条件
@@ -81,11 +83,11 @@ npx tsx src/grpc-bench/latency-parallel.ts --concurrency=10
 ```plaintext
 [12:06:42.505] INFO: 开始对比多个 GRPC 服务性能...
 [12:06:42.506] INFO: 测试持续时间: 30秒
-[12:06:42.506] INFO: 测试端点: GRPC-1, GRPC-2
+[12:06:42.506] INFO: 测试端点: GRPC_1, GRPC_2
 [12:06:43.547] INFO: 所有端点都已接收到第一个 slot, 开始正式统计...
 [12:07:12.613] INFO: ===== 端点性能对比 =====
-[12:07:12.613] INFO: GRPC-2  : 首先接收  85.14%, 落后时平均延迟  28.69ms, 总体平均延迟   4.27ms
-[12:07:12.613] INFO: GRPC-1  : 首先接收  14.86%, 落后时平均延迟   3.86ms, 总体平均延迟   3.29ms
+[12:07:12.613] INFO: GRPC_2  : 首先接收  85.14%, 落后时平均延迟  28.69ms, 总体平均延迟   4.27ms
+[12:07:12.613] INFO: GRPC_1  : 首先接收  14.86%, 落后时平均延迟   3.86ms, 总体平均延迟   3.29ms
 ```
 
 ### Ping-Pong 测试输出示例

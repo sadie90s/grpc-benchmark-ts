@@ -25,7 +25,6 @@ interface EndpointStats {
   totalReceived: number;
   isAvailable: boolean; // 标记端点是否可用
   hasReceivedData: boolean; // 标记端点是否真正收到过数据
-  firstSlot?: number; // 记录端点收到的第一个slot
 }
 
 async function compareGrpcEndpoints(endpoints: GrpcEndpoint[], testDurationSec: number = 30) {
@@ -48,9 +47,6 @@ async function compareGrpcEndpoints(endpoints: GrpcEndpoint[], testDurationSec: 
   // 添加一个集合来存储活跃的端点
   const activeEndpoints: Set<string> = new Set();
 
-  // 添加一个映射来存储每个端点接收到的第一个slot
-  const firstReceivedSlots: { [key: string]: number } = {};
-
   endpoints.forEach((endpoint) => {
     firstSlotReceived[endpoint.name] = false;
     // 初始假设所有端点都是活跃的
@@ -72,56 +68,6 @@ async function compareGrpcEndpoints(endpoints: GrpcEndpoint[], testDurationSec: 
     };
   });
 
-  // 计算最大端点名称长度
-  const maxNameLength = Math.max(...endpoints.map((e) => e.name.length));
-
-  // 在所有节点都收到第一个slot后进行统一判断
-  function checkAllSlotsAlignment() {
-    // 允许的最大slot差异，超过这个差异认为端点严重滞后
-    const MAX_SLOT_DIFFERENCE = 10;
-
-    // 只考虑已经收到数据的节点
-    const nodesWithData = Object.keys(firstReceivedSlots);
-    if (nodesWithData.length < 2) {
-      return false; // 至少需要两个节点才能比较
-    }
-
-    // 找出最大的slot值作为基准（代表最新区块）
-    const slotValues = Object.values(firstReceivedSlots);
-    const maxSlot = Math.max(...slotValues);
-    logger.info(`使用最大slot ${maxSlot} 作为基准进行对比 (最新区块)`);
-
-    // 检查每个节点与最大slot的差异
-    const invalidEndpoints: string[] = [];
-
-    for (const [endpoint, slot] of Object.entries(firstReceivedSlots)) {
-      // 计算当前slot与最新slot的差距
-      const difference = maxSlot - slot;
-
-      if (difference > MAX_SLOT_DIFFERENCE) {
-        logger.warn(
-          `${endpoint} 的第一个slot (${slot}) 比基准值旧 (基准值: ${maxSlot}, 落后: ${difference}个区块)`
-        );
-        logger.warn(`${endpoint} 被标记为异常端点，将不参与性能比较`);
-        endpointStats[endpoint].isAvailable = false;
-        activeEndpoints.delete(endpoint);
-        invalidEndpoints.push(endpoint);
-      }
-    }
-
-    if (invalidEndpoints.length > 0) {
-      logger.warn(`以下端点因slot落后过多被排除: ${invalidEndpoints.join(", ")}`);
-
-      // 如果剩余可用端点少于2个，返回false表示无法继续测试
-      if (activeEndpoints.size < 2) {
-        logger.warn(`剩余可用端点不足两个 (当前${activeEndpoints.size}个), 无法进行对比分析`);
-        return false;
-      }
-    }
-
-    return true;
-  }
-
   // 设置超时检查，在测试时间的1/3和5秒中的最小值处检查不可用的端点
   const availabilityCheckTimeout = setTimeout(
     () => {
@@ -140,22 +86,13 @@ async function compareGrpcEndpoints(endpoints: GrpcEndpoint[], testDurationSec: 
         logger.warn(`以下端点已被标记为不可用: ${unavailableEndpoints.join(", ")}`);
       }
 
-      // 如果还没有开始正式统计，但有节点已经收到数据，尝试启动统计
-      if (!startedFormalStats && Object.keys(firstReceivedSlots).length >= 2) {
-        // 进行统一的slot差异检查
-        if (checkAllSlotsAlignment()) {
-          startedFormalStats = true;
-          logger.info(`有${activeEndpoints.size}个有效端点, 开始正式统计...`);
+      // 如果还没有开始正式统计，但有至少两个活跃端点，则开始统计
+      if (!startedFormalStats && activeEndpoints.size >= 2) {
+        startedFormalStats = true;
+        logger.info(`有${activeEndpoints.size}个活跃端点, 开始正式统计...`);
 
-          // 将之前收集的数据纳入统计
-          processCollectedData();
-        } else {
-          // 如果slot差异过大导致可用端点不足，提前结束测试
-          if (activeEndpoints.size < 2) {
-            logger.info("由于可用端点不足, 提前结束测试");
-            endTest();
-          }
-        }
+        // 将之前收集的数据纳入统计
+        processCollectedData();
       } else if (!startedFormalStats && activeEndpoints.size < 2) {
         logger.warn(`活跃端点不足两个 (当前${activeEndpoints.size}个), 无法进行对比分析`);
 
@@ -174,11 +111,6 @@ async function compareGrpcEndpoints(endpoints: GrpcEndpoint[], testDurationSec: 
   function processCollectedData() {
     // 处理所有待处理的数据
     for (const [slot, blockDataList] of pendingBlockData.entries()) {
-      // 如果这个 slot 已经在 blockDataBySlot 中处理过，跳过
-      if (blockDataBySlot.has(slot)) {
-        continue;
-      }
-
       // 只处理有活跃端点数据的区块，且只考虑真正收到数据的端点
       const activeEndpointData = blockDataList.filter(
         (data) => activeEndpoints.has(data.endpoint) && endpointStats[data.endpoint].hasReceivedData
@@ -186,11 +118,9 @@ async function compareGrpcEndpoints(endpoints: GrpcEndpoint[], testDurationSec: 
 
       if (activeEndpointData.length >= 2) {
         // 至少需要两个活跃端点的数据才有比较意义
-        // 更新总接收数 - 确保每个活跃端点都计数一次
-        activeEndpoints.forEach((endpoint) => {
-          if (activeEndpointData.some((data) => data.endpoint === endpoint)) {
-            endpointStats[endpoint].totalReceived++;
-          }
+        // 更新总接收数
+        activeEndpointData.forEach((bd) => {
+          endpointStats[bd.endpoint].totalReceived++;
         });
 
         // 找出最早收到此区块的时间
@@ -203,11 +133,11 @@ async function compareGrpcEndpoints(endpoints: GrpcEndpoint[], testDurationSec: 
             endpointStats[bd.endpoint].latencies.push(latency);
             endpointStats[bd.endpoint].totalLatency += latency;
             logger.info(
-              `${bd.endpoint.padEnd(maxNameLength)} 接收 slot ${bd.slot}: 延迟 ${latency.toFixed(2).padStart(6)}ms (相对于 ${activeEndpointData.find((b) => b.timestamp === earliestTimestamp)!.endpoint})`
+              `${bd.endpoint} 接收 slot ${bd.slot}: 延迟 ${latency.toFixed(2)}ms (相对于 ${activeEndpointData.find((b) => b.timestamp === earliestTimestamp)!.endpoint})`
             );
           } else {
             endpointStats[bd.endpoint].firstReceived++;
-            logger.info(`${bd.endpoint.padEnd(maxNameLength)} 接收 slot ${bd.slot}: 首次接收`);
+            logger.info(`${bd.endpoint} 接收 slot ${bd.slot}: 首次接收`);
           }
         });
       }
@@ -275,38 +205,22 @@ async function compareGrpcEndpoints(endpoints: GrpcEndpoint[], testDurationSec: 
           if (!firstSlotReceived[endpoint.name]) {
             firstSlotReceived[endpoint.name] = true;
             endpointStats[endpoint.name].hasReceivedData = true; // 标记为真正收到数据
-            endpointStats[endpoint.name].firstSlot = currentSlot; // 记录第一个slot
-            firstReceivedSlots[endpoint.name] = currentSlot; // 存储第一个slot
+            logger.info(`${endpoint.name} 成功接收到第一个 slot ${currentSlot}, 确认为可用端点`);
 
-            // 不再立即检查，只记录和输出信息
-            logger.info(
-              `${endpoint.name.padEnd(maxNameLength)} 成功接收到第一个 slot ${currentSlot}, 确认为可用端点`
-            );
-
-            // 如果尚未开始正式统计，检查是否所有活跃端点都收到了第一个slot
+            // 如果尚未开始正式统计，检查活跃端点数量
             if (!startedFormalStats) {
-              // 计算已收到数据的端点数量
-              const receivedDataCount = Object.keys(firstReceivedSlots).length;
-              const totalActiveEndpoints = activeEndpoints.size;
+              // 计算真正收到数据的端点数量
+              const receivedDataCount = Object.values(endpointStats).filter(
+                (s) => s.hasReceivedData
+              ).length;
 
-              // 如果所有活跃端点都收到了第一个slot，开始slot差异检查
-              if (receivedDataCount === totalActiveEndpoints && receivedDataCount >= 2) {
-                logger.info("所有活跃端点都已收到第一个slot，开始检查slot差异...");
+              // 如果所有端点都收到了数据，开始正式统计
+              if (receivedDataCount === endpoints.length) {
+                startedFormalStats = true;
+                logger.info("所有端点都已接收到数据, 开始正式统计...");
 
-                // 进行统一的slot差异检查
-                if (checkAllSlotsAlignment()) {
-                  startedFormalStats = true;
-                  logger.info(`有${activeEndpoints.size}个有效端点, 开始正式统计...`);
-
-                  // 处理之前收集的数据
-                  processCollectedData();
-                } else {
-                  // 如果slot差异过大导致可用端点不足，提前结束测试
-                  if (activeEndpoints.size < 2) {
-                    logger.info("由于可用端点不足, 提前结束测试");
-                    endTest();
-                  }
-                }
+                // 处理之前收集的数据
+                processCollectedData();
               }
             }
           }
@@ -341,44 +255,31 @@ async function compareGrpcEndpoints(endpoints: GrpcEndpoint[], testDurationSec: 
 
           // 只统计当前活跃的端点中都接收到该slot的情况
           const receivedEndpoints = new Set(blockDataList.map((bd) => bd.endpoint));
-
-          // 简化回到使用activeEndpoints
           const allActiveEndpointsReceived = Array.from(activeEndpoints).every((ep) =>
             receivedEndpoints.has(ep)
           );
 
-          // 当所有活跃端点都收到了该slot时进行统计
-          if (activeEndpoints.size >= 2 && allActiveEndpointsReceived) {
-            // 确保每个活跃端点只被计数一次
-            activeEndpoints.forEach((endpoint) => {
-              // 检查此端点是否收到了该 slot
-              if (blockDataList.some((bd) => bd.endpoint === endpoint)) {
-                endpointStats[endpoint].totalReceived++;
-              }
+          if (blockDataList.length === activeEndpointCount && allActiveEndpointsReceived) {
+            // 更新总接收数
+            blockDataList.forEach((bd) => {
+              endpointStats[bd.endpoint].totalReceived++;
             });
 
-            // 只考虑活跃端点数据
-            const activeEndpointData = blockDataList.filter((bd) =>
-              activeEndpoints.has(bd.endpoint)
-            );
-
             // 找出最早收到此区块的时间
-            const earliestTimestamp = Math.min(...activeEndpointData.map((bd) => bd.timestamp));
+            const earliestTimestamp = Math.min(...blockDataList.map((bd) => bd.timestamp));
 
             // 计算每个端点的延迟
-            activeEndpointData.forEach((bd) => {
+            blockDataList.forEach((bd) => {
               const latency = bd.timestamp - earliestTimestamp;
               if (latency > 0) {
                 endpointStats[bd.endpoint].latencies.push(latency);
                 endpointStats[bd.endpoint].totalLatency += latency;
                 logger.info(
-                  `${bd.endpoint.padEnd(maxNameLength)} 接收 slot ${currentSlot}: 延迟 ${latency.toFixed(2).padStart(6)}ms (相对于 ${activeEndpointData.find((b) => b.timestamp === earliestTimestamp)!.endpoint})`
+                  `${bd.endpoint} 接收 slot ${currentSlot}: 延迟 ${latency.toFixed(2)}ms (相对于 ${blockDataList.find((b) => b.timestamp === earliestTimestamp)!.endpoint})`
                 );
               } else {
                 endpointStats[bd.endpoint].firstReceived++;
-                logger.info(
-                  `${bd.endpoint.padEnd(maxNameLength)} 接收 slot ${currentSlot}: 首次接收`
-                );
+                logger.info(`${bd.endpoint} 接收 slot ${currentSlot}: 首次接收`);
               }
             });
 
@@ -511,9 +412,9 @@ async function compareGrpcEndpoints(endpoints: GrpcEndpoint[], testDurationSec: 
 
         if (stats.latencies.length > 0) {
           logger.info(`延迟统计 (相对于最快端点):`);
-          logger.info(`  平均延迟: ${avgLatency.toFixed(2).padStart(6)}ms`);
-          logger.info(`  最小延迟: ${minLatency.toFixed(2).padStart(6)}ms`);
-          logger.info(`  最大延迟: ${maxLatency.toFixed(2).padStart(6)}ms`);
+          logger.info(`  平均延迟: ${avgLatency.toFixed(2)}ms`);
+          logger.info(`  最小延迟: ${minLatency.toFixed(2)}ms`);
+          logger.info(`  最大延迟: ${maxLatency.toFixed(2)}ms`);
           // logger.info(`  标准差: ${stdDev.toFixed(2)}ms`);
           // logger.info(`  中位数 (p50): ${p50.toFixed(2)}ms`);
           // logger.info(`  百分位数 (p90): ${p90.toFixed(2)}ms`);
@@ -556,7 +457,7 @@ async function compareGrpcEndpoints(endpoints: GrpcEndpoint[], testDurationSec: 
             : 0;
 
         logger.info(
-          `${endpoint.name.padEnd(maxNameLength)}: 首先接收 ${firstPercent.toFixed(2).padStart(6)}%, 落后时平均延迟 ${avgLatencyWhenSlower.toFixed(2).padStart(6)}ms, 总体平均延迟 ${avgLatencyTotal.toFixed(2).padStart(6)}ms`
+          `${endpoint.name.padEnd(8)}: 首先接收 ${firstPercent.toFixed(2).padStart(6)}%, 落后时平均延迟 ${avgLatencyWhenSlower.toFixed(2).padStart(6)}ms, 总体平均延迟 ${avgLatencyTotal.toFixed(2).padStart(6)}ms`
         );
       }
     } else if (sortedEndpoints.length === 1) {
@@ -624,7 +525,6 @@ async function main() {
   const endpointKeys = Object.keys(process.env).filter((key) => key.startsWith("GRPC_URL_"));
   endpointKeys.forEach((key) => {
     const index = key.replace("GRPC_URL_", "");
-    // 将名称中的横线替换为下划线，确保命名一致性
     endpoints.push({
       name: process.env[`GRPC_NAME_${index}`] || `GRPC_${index}`,
       url: process.env[key] || "",
