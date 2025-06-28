@@ -220,7 +220,7 @@ async function compareGrpcEndpoints(endpoints: GrpcEndpoint[], testDurationSec: 
   // 连接到所有 GRPC 服务
   for (const endpoint of endpoints) {
     try {
-      logger.info(`连接到 ${endpoint.name}: ${endpoint.url}`);
+      logger.info(`连接到 ${endpoint.name.padEnd(maxNameLength)}: ${endpoint.url}`);
 
       clients[endpoint.name] = new Client(endpoint.url, endpoint.token, {
         "grpc.max_receive_message_length": 16 * 1024 * 1024, // 16MB
